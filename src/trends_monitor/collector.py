@@ -1,4 +1,4 @@
-"""Google Trends collectors (trendspy with proxy pool + optional SerpApi provider)."""
+"""Google Trends collectors (trendspy with proxy pool + optional SerpApi and Apify providers)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from trends_monitor.models import (
     ErrorType,
     KeywordCollectionResult,
     KeywordStatus,
+    KeywordTarget,
     QueryRecord,
     QueryType,
 )
@@ -32,6 +33,14 @@ DEFAULT_REFERERS = [
 ]
 
 SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
+
+APIFY_API = "https://api.apify.com/v2"
+APIFY_ACTOR = "orbots~google-trends-scraper"
+# The Actor's name for the past 30 days
+APIFY_TIMEFRAMES = {"now 30-d": "today 1-m"}
+APIFY_RUNNING = {"READY", "RUNNING", "TIMING-OUT", "ABORTING"}
+# Seconds between the tries of a read, about 5 minutes in all: the run is paid for and goes on without us
+APIFY_READ_DELAYS = (3.0, 6.0, 12.0, 24.0, 48.0, 60.0, 60.0, 60.0)
 
 
 def resolve_timeframe(timeframe: str, now: datetime | None = None) -> str:
@@ -131,6 +140,11 @@ class TrendsCollector(ABC):
     """Abstract interface for fetching related queries."""
 
     provider_name: str = "base"
+    # False for providers that do their own pacing: the runner then does not sleep between keywords
+    needs_pacing: bool = True
+
+    def prepare(self, targets: list[KeywordTarget]) -> None:  # noqa: B027
+        """Hook called once before the keyword loop, for providers that take a whole list in one call."""
 
     @abstractmethod
     def fetch_keyword(
@@ -462,6 +476,197 @@ class SerpApiCollector(TrendsCollector):
         )
 
 
+class ApifyCollector(TrendsCollector):
+    """Google Trends via an Apify Actor: one run for all keywords with the same geo, timeframe and category."""
+
+    provider_name = "apify"
+    needs_pacing = False
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        timeout: int = 90,
+        max_wait_seconds: int = 3900,
+    ) -> None:
+        self.config = config
+        self._sleep = sleep_fn
+        self.timeout = timeout
+        self.max_wait_seconds = max_wait_seconds
+        self._groups: dict[tuple[str, str, int], list[str]] = {}
+        self._ready: dict[tuple[str, str, str, int], KeywordCollectionResult] = {}
+
+    def check(self) -> tuple[bool, str]:
+        if not self.config.trends.apify_token:
+            return False, "Missing Apify token (set trends.apify_token or TRENDS_APIFY_TOKEN)"
+        return True, "Provider `apify` token configured"
+
+    def prepare(self, targets: list[KeywordTarget]) -> None:
+        """Note which keywords go together. The run of a group starts when its first keyword is asked for."""
+        self._groups, self._ready = {}, {}
+        for target in targets:
+            group = self._groups.setdefault((target.geo, target.resolved_timeframe, target.cat), [])
+            if target.keyword not in group:
+                group.append(target.keyword)
+
+    def fetch_keyword(
+        self,
+        keyword: str,
+        *,
+        geo: str,
+        timeframe: str,
+        cat: int = 0,
+    ) -> KeywordCollectionResult:
+        key = (keyword, geo, timeframe, cat)
+        if key not in self._ready:
+            group = self._groups.get((geo, timeframe, cat), [])
+            keywords = group if keyword in group else [keyword]
+            self._ready.update(self._collect(keywords, geo, timeframe, cat))
+        return self._ready[key]
+
+    def _collect(
+        self,
+        keywords: list[str],
+        geo: str,
+        timeframe: str,
+        cat: int,
+    ) -> dict[tuple[str, str, str, int], KeywordCollectionResult]:
+        rows: list[dict[str, Any]] = []
+        missing: dict[str, str] = {}
+        error: tuple[ErrorType, str] | None = None
+        run_id = ""
+        ok, message = self.check()
+        if not ok:
+            error = (ErrorType.AUTH_ERROR, message)
+        else:
+            try:
+                run_id = self._start_run(keywords, geo, timeframe, cat)
+                rows, missing, message = self._read_run(run_id)
+                if message:
+                    error = (ErrorType.UNKNOWN_ERROR, f"Apify run {run_id}: {message}")
+            except Exception as exc:
+                text = str(exc) or type(exc).__name__
+                error = (classify_error(exc), f"Apify run {run_id}: {text}" if run_id else text)
+            if error:
+                logger.warning("Apify provider [%s]: %s", error[0].value, error[1])
+
+        rows_by_keyword: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            if row.get("type") == "related_queries":
+                rows_by_keyword.setdefault(str(row.get("keyword")), []).append(row)
+
+        results: dict[tuple[str, str, str, int], KeywordCollectionResult] = {}
+        for keyword in keywords:
+            own_rows = rows_by_keyword.get(keyword, [])
+            reason = missing.get(keyword)
+            if reason is None and (own_rows or error is None):
+                result = KeywordCollectionResult(
+                    keyword=keyword,
+                    status=KeywordStatus.SUCCESS,
+                    rising=self._records(own_rows, QueryType.RISING),
+                    top=self._records(own_rows, QueryType.TOP),
+                )
+            else:
+                error_type, text = error or (
+                    ErrorType.QUOTA_EXCEEDED,
+                    f"Apify run {run_id}: not collected in full ({reason})",
+                )
+                result = KeywordCollectionResult(
+                    keyword=keyword,
+                    status=KeywordStatus.FAILED,
+                    error_type=error_type,
+                    error_message=text,
+                )
+            results[(keyword, geo, timeframe, cat)] = result
+        return results
+
+    def _records(self, rows: list[dict[str, Any]], query_type: QueryType) -> list[QueryRecord]:
+        threshold = self.config.monitor.breakout_threshold
+        records: list[QueryRecord] = []
+        for row in rows:
+            query_text = str(row.get("query") or "").strip()
+            if row.get("ranking") != query_type.value or not query_text:
+                continue
+            value, over_threshold = parse_trend_value(row.get("value", 0), breakout_threshold=threshold)
+            is_breakout = query_type == QueryType.RISING and (bool(row.get("is_breakout")) or over_threshold)
+            records.append(
+                QueryRecord(
+                    query=query_text,
+                    value=max(value, threshold) if is_breakout else value,
+                    query_type=query_type,
+                    is_breakout=is_breakout,
+                )
+            )
+        return records
+
+    def _start_run(self, keywords: list[str], geo: str, timeframe: str, cat: int) -> str:
+        run_input: dict[str, Any] = {
+            "mode": "keywords",
+            "keywords": keywords,
+            "geo": geo or "worldwide",
+            "dataTypes": ["related_queries"],
+            "language": self.config.trends.language,
+        }
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{4}-\d{2}-\d{2}", timeframe):
+            run_input["customTimeRange"] = timeframe
+        else:
+            run_input["timeframe"] = APIFY_TIMEFRAMES.get(timeframe, timeframe)
+        if cat:
+            run_input["categoryId"] = cat
+        run_id = str(self._api("POST", f"/acts/{APIFY_ACTOR}/runs", json=run_input)["data"]["id"])
+        logger.info("Apify run %s started with %d keywords", run_id, len(keywords))
+        return run_id
+
+    def _read_run(self, run_id: str) -> tuple[list[dict[str, Any]], dict[str, str], str]:
+        """Wait for the run. Return its rows, the keywords left out with the reason, and what went wrong ("" if nothing)."""
+        waited = 0
+        run = self._api("GET", f"/actor-runs/{run_id}", params={"waitForFinish": 60})["data"]
+        while run["status"] in APIFY_RUNNING:
+            waited += 60
+            if waited >= self.max_wait_seconds:
+                raise TimeoutError(f"timeout, still {run['status']} after {waited}s")
+            run = self._api("GET", f"/actor-runs/{run_id}", params={"waitForFinish": 60})["data"]
+
+        rows = self._api("GET", f"/datasets/{run['defaultDatasetId']}/items", params={"format": "json", "clean": 1})
+        summary = None
+        try:
+            summary = self._api(
+                "GET", f"/key-value-stores/{run['defaultKeyValueStoreId']}/records/RUN_SUMMARY", missing_ok=True
+            )
+        except Exception as exc:
+            logger.warning("Could not read the summary of Apify run %s: %s", run_id, exc)
+        missing = {str(item["keyword"]): str(item["reason"]) for item in (summary or {}).get("notDelivered", [])}
+        if run["status"] != "SUCCEEDED":
+            return rows, missing, f"{run['status']}: {run.get('statusMessage') or 'no message'}"
+        if summary is None:
+            # Without rows, the Actor refused the input and says why in the status message; nothing was charged
+            return rows, missing, "no run summary" if rows else str(run.get("statusMessage") or "no rows")
+        return rows, missing, ""
+
+    def _api(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> Any:
+        """One call to the Apify API. Reads go on through a short outage; a run is started once, never repeated."""
+        headers = {"Authorization": f"Bearer {self.config.trends.apify_token.strip()}"}
+        delays = list(APIFY_READ_DELAYS) if method == "GET" else []
+        while True:
+            try:
+                resp = requests.request(method, f"{APIFY_API}{path}", headers=headers, timeout=self.timeout, **kwargs)
+                if resp.status_code < 400:
+                    return resp.json()
+            except requests.RequestException:
+                # No answer, or one that is not JSON (the page of a proxy, for example)
+                if not delays:
+                    raise
+            else:
+                if missing_ok and resp.status_code == 404:
+                    return None
+                if resp.status_code == 402:
+                    raise RuntimeError(f"Apify quota exceeded (HTTP 402): {resp.text[:200]}")
+                if not delays or (resp.status_code != 429 and resp.status_code < 500):
+                    raise RuntimeError(f"Apify returned HTTP {resp.status_code}: {resp.text[:200]}")
+            self._sleep(delays.pop(0))
+
+
 def build_collector(
     config: AppConfig,
     *,
@@ -470,4 +675,6 @@ def build_collector(
     """Instantiate the configured TrendsCollector provider."""
     if config.trends.provider == "serpapi":
         return SerpApiCollector(config, sleep_fn=sleep_fn)
+    if config.trends.provider == "apify":
+        return ApifyCollector(config, sleep_fn=sleep_fn)
     return TrendspyCollector(config, sleep_fn=sleep_fn)

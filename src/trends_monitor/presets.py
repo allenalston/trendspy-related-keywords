@@ -68,7 +68,7 @@ keywords:
   - "Voice"
 
 trends:
-  provider: "trendspy"    # "trendspy" (free) or "serpapi" (requires TRENDS_SERPAPI_KEY)
+  provider: "trendspy"    # "trendspy" (free), "serpapi" (requires TRENDS_SERPAPI_KEY) or "apify" (requires TRENDS_APIFY_TOKEN)
   timeframe: "now 7-d"
   geo: ""
   cat: 0

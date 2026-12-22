@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Optional Apify provider**: `trends.provider: "apify"` (`TRENDS_APIFY_TOKEN`) looks up all pending keywords that share region, timeframe and category in one run of a paid third-party Actor, so there is no delay between keywords; keywords that could not be collected or read are recorded as failed and `--resume` asks only for them.
+
 ## [0.3.0] - 2026-11-22
 
 ### Added

@@ -37,7 +37,7 @@ class KeywordSpec(BaseModel):
 
 
 class TrendsSettings(BaseModel):
-    provider: Literal["trendspy", "serpapi"] = "trendspy"
+    provider: Literal["trendspy", "serpapi", "apify"] = "trendspy"
     timeframe: str = "now 7-d"
     geo: str = ""
     cat: int = Field(default=0, ge=0)
@@ -45,6 +45,7 @@ class TrendsSettings(BaseModel):
     proxy: str = ""
     proxies: list[str] = Field(default_factory=list)
     serpapi_api_key: str = ""
+    apify_token: str = ""
 
     @field_validator("geo")
     @classmethod
@@ -247,6 +248,11 @@ def _apply_env_fallbacks(config: AppConfig) -> AppConfig:
         env_serpapi = os.getenv("TRENDS_SERPAPI_KEY", "").strip()
         if env_serpapi:
             config.trends.serpapi_api_key = env_serpapi
+
+    if not config.trends.apify_token:
+        env_apify = os.getenv("TRENDS_APIFY_TOKEN", "").strip()
+        if env_apify:
+            config.trends.apify_token = env_apify
 
     email = config.notifications.email
     if not email.smtp_server:
