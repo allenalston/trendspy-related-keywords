@@ -184,6 +184,7 @@ class TrendsMonitorRunner:
 
         batch_size = self.config.rate_limit.batch_size
         total_pending = len(pending_targets)
+        self.collector.prepare(pending_targets)
 
         for idx, target in enumerate(pending_targets, start=1):
             logger.info(
@@ -228,7 +229,7 @@ class TrendsMonitorRunner:
                 )
                 on_progress(idx, total_pending, target.keyword, f"{result.status.value} ({detail})")
 
-            if idx < total_pending:
+            if idx < total_pending and self.collector.needs_pacing:
                 if idx % batch_size == 0 and self.config.rate_limit.batch_interval_seconds > 0:
                     wait = self.config.rate_limit.batch_interval_seconds + random.uniform(0.0, 5.0)
                     logger.info("Batch boundary reached; sleeping %.1fs before next batch", wait)

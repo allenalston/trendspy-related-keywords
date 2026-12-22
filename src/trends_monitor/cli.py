@@ -26,6 +26,9 @@ DEFAULT_ENV_TEMPLATE = """\
 # Optional SerpApi key (only needed when trends.provider is "serpapi")
 # TRENDS_SERPAPI_KEY=
 
+# Optional Apify API token (only needed when trends.provider is "apify")
+# TRENDS_APIFY_TOKEN=
+
 # Optional SMTP settings (only needed when notifications.email.enabled is true)
 TRENDS_SMTP_SERVER=smtp.gmail.com
 TRENDS_SMTP_PORT=587

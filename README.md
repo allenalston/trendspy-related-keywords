@@ -17,7 +17,7 @@
 - **零门槛上手 + 场景词根预设**：默认生成本地 Markdown / HTML / CSV 报告，不配邮箱也能 3 分钟出结果；内置 `saas-tools`、`ai-products`、`ecommerce` 等经过验证的词根预设（`trends-monitor init --preset saas-tools`）。
 - **精准降噪（告别泛词和垃圾词）**：支持**单词根 Google Trends 行业分类 `cat`**（例如给 `Python` 指定 `cat: 31` 编程分类，彻底过滤“蟒蛇”）、**正则黑白名单过滤**与**最小词数限制**。
 - **跨天去重 + 零成本趋势动量标签**：内置单文件 SQLite 历史库，优先高亮 **✨ 今日新发现飙升词（New）**，并零额外请求自动计算 **🔥 连续飙升天数（Streak）** 与 **🚀 加速信号**；每条词附带 **Trends · Google · Exact** 一键验证直达链接。
-- **稳健防 429 与分片断点续跑**：支持**多代理自动轮换（`TRENDS_PROXIES`）**、**分片采集（`--limit N` 配合 `--resume`）**、有限次指数退避重试，以及可选商业数据源 **`provider: serpapi`**（重度用户填 Key 即享 0 限流）。
+- **稳健防 429 与分片断点续跑**：支持**多代理自动轮换（`TRENDS_PROXIES`）**、**分片采集（`--limit N` 配合 `--resume`）**、有限次指数退避重试，以及可选商业数据源 **`provider: serpapi`**（重度用户填 Key 即享 0 限流）或 **`provider: apify`**（按量付费的第三方 Actor，同一地区、时间范围和分类的词根合并为一次运行）。
 - **合并单封精美日报 & 零服务器部署**：一次采集只发**一封**汇总邮件（自动兼容 `465 SSL` 与 `587 STARTTLS`），支持飞书 / 企业微信 / 通用 JSON Webhook，内置 GitHub Actions / Docker / `systemd` 模板。
 
 ---
@@ -65,7 +65,7 @@ trends-monitor init --preset saas-tools
 
 这会在当前目录生成：
 - `config.yaml`：维护监控词根（支持为单个词根配独立 `cat` 分类 / `geo` / `timeframe`）、过滤规则、限流策略和通知开关。
-- `.env`：存放敏感信息（代理池、SerpApi Key、SMTP 密码、Webhook URL），已被 `.gitignore` 忽略。
+- `.env`：存放敏感信息（代理池、SerpApi Key、Apify Token、SMTP 密码、Webhook URL），已被 `.gitignore` 忽略。
 
 验证配置与连通性：
 

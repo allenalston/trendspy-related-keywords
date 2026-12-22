@@ -19,6 +19,8 @@ trends:
   # Data provider:
   #   - "trendspy" (free, unofficial Google Trends client)
   #   - "serpapi"  (commercial API, zero 429 limits; requires TRENDS_SERPAPI_KEY in .env)
+  #   - "apify"    (paid third-party Actor, one run per region, timeframe and category; requires TRENDS_APIFY_TOKEN in .env)
+  #                 https://apify.com/orbots/google-trends-scraper
   provider: "trendspy"
   # Supported formats:
   #   - "now 1-d"       (past 24 hours)
